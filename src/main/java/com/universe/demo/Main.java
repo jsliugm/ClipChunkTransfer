@@ -5,8 +5,11 @@ import com.universe.demo.receiver.CloudReceiver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
+import java.io.*;
+import java.util.Properties;
 import java.util.Scanner;
+import javax.swing.JFileChooser;
+import javax.swing.UIManager;
 
 /**
  * 剪贴板文件分片传输工具入口 - 交互式命令行版本
@@ -17,6 +20,10 @@ public class Main {
 
     private static final Logger log = LoggerFactory.getLogger(Main.class);
     private static final Scanner scanner = new Scanner(System.in);
+
+    /** 记忆上次传输文件路径的配置文件 */
+    private static final File LAST_PATH_CONFIG = new File(
+            new File(System.getProperty("user.dir"), "conf"), "last_path.properties");
 
     public static void main(String[] args) {
         System.out.println();
@@ -139,15 +146,15 @@ public class Main {
     }
 
     /**
-     * 提示输入文件路径 (发送端)
+     * 通过图形界面选择文件 (发送端)，选择成功后保存路径到配置文件。
      */
     private static String promptFilePath() {
         while (true) {
-            System.out.print("请输入要传输的文件路径: ");
-            String path = readLineTrimmed();
+            System.out.println("[发送] 请在弹出的文件选择对话框中选择要传输的文件...");
+            String path = chooseFileByDialog();
 
-            if (path.isEmpty()) {
-                System.out.println("[提示] 文件路径不能为空，请重新输入。");
+            if (path == null) {
+                System.out.println("[提示] 未选择文件，请重新选择。");
                 continue;
             }
 
@@ -165,8 +172,81 @@ public class Main {
                 continue;
             }
 
+            // 保存文件路径到配置
+            saveLastFilePath(path);
+
+            System.out.println("  已选择: " + path);
             System.out.println("  文件大小: " + formatFileSize(file.length()));
             return path;
+        }
+    }
+
+    /**
+     * 弹出图形界面文件选择对话框，返回选择的文件路径；用户取消则返回 null。
+     * 如果存在上次传输文件路径记录，则默认定位到该文件所在目录。
+     */
+    private static String chooseFileByDialog() {
+        try {
+            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+        } catch (Exception ignored) {
+        }
+
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("选择要传输的文件");
+        chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+
+        // 设置默认目录为上次传输文件所在目录
+        String lastPath = loadLastFilePath();
+        if (lastPath != null) {
+            File lastDir = new File(lastPath).getParentFile();
+            if (lastDir != null && lastDir.isDirectory()) {
+                chooser.setCurrentDirectory(lastDir);
+            }
+        }
+
+        int result = chooser.showOpenDialog(null);
+        if (result == JFileChooser.APPROVE_OPTION) {
+            return chooser.getSelectedFile().getAbsolutePath();
+        }
+        return null;
+    }
+
+    /**
+     * 从配置文件读取上次传输的文件路径，文件或目录不存在时返回 null（不报错）。
+     */
+    private static String loadLastFilePath() {
+        if (!LAST_PATH_CONFIG.exists()) {
+            return null;
+        }
+        try (InputStream in = new FileInputStream(LAST_PATH_CONFIG)) {
+            Properties props = new Properties();
+            props.load(in);
+            return props.getProperty("lastFilePath");
+        } catch (IOException e) {
+            log.debug("读取上次文件路径配置失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 将文件路径保存到配置文件，目录或文件不存在时静默忽略（不报错）。
+     */
+    private static void saveLastFilePath(String filePath) {
+        try {
+            File confDir = LAST_PATH_CONFIG.getParentFile();
+            if (!confDir.exists()) {
+                if (!confDir.mkdirs()) {
+                    log.debug("创建conf目录失败，跳过保存路径配置");
+                    return;
+                }
+            }
+            Properties props = new Properties();
+            props.setProperty("lastFilePath", filePath);
+            try (OutputStream out = new FileOutputStream(LAST_PATH_CONFIG)) {
+                props.store(out, "ClipChunkTransfer - last sent file path");
+            }
+        } catch (IOException e) {
+            log.debug("保存上次文件路径配置失败: {}", e.getMessage());
         }
     }
 
@@ -203,13 +283,13 @@ public class Main {
      * 提示输入输出目录 (接收端)
      */
     private static String promptOutputPath() {
+        String defaultPath = new File(System.getProperty("user.dir"), "rec").getAbsolutePath();
         while (true) {
-            System.out.print("请输入文件保存目录: ");
+            System.out.print("请输入文件保存目录 (默认 " + defaultPath + ", 回车跳过): ");
             String path = readLineTrimmed();
 
             if (path.isEmpty()) {
-                System.out.println("[提示] 保存目录不能为空，请重新输入。");
-                continue;
+                path = defaultPath;
             }
 
             File dir = new File(path);

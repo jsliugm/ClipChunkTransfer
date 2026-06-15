@@ -2,6 +2,7 @@ package com.universe.demo.receiver;
 
 import com.universe.demo.model.ClipboardMessage;
 import com.universe.demo.util.ClipboardUtils;
+import com.universe.demo.util.FileSplitCatUtil;
 import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
 import org.slf4j.Logger;
@@ -9,7 +10,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 文件分片接收端 (CloudReceiver) - 命令行版本（支持续传）
  * <p>
  * 轮询系统剪贴板文本通道，解析 START / DATA / END 消息，
- * 将每个分片数据保存为独立的临时文件，全部接收完成后使用 cat 命令合并。
+ * 将每个分片数据保存为独立的临时文件，全部接收完成后使用纯 Java 合并。
  * 支持续传：启动时扫描未完成会话，用户可指定续传起始序号。
  */
 public class CloudReceiver {
@@ -246,13 +246,17 @@ public class CloudReceiver {
 
         if (msg == null || msg.getType() == null) return;
 
-        // 正在接收中时，只处理当前会话的 DATA 消息，忽略其他 START/END/无关消息
-        if (state == State.RECEIVING || state == State.READY) {
+        // READY 状态下只处理 DATA 消息；RECEIVING 状态下处理 DATA 和 END 消息
+        if (state == State.READY) {
             if (!"DATA".equals(msg.getType())) {
-                log.debug("接收中，忽略非DATA消息 | type: {} | state: {}", msg.getType(), state);
+                log.debug("等待首片DATA，忽略消息 | type: {} | state: {}", msg.getType(), state);
                 return;
             }
-            // DATA 消息由 handleData 内部校验 TransferID
+        } else if (state == State.RECEIVING) {
+            if (!"DATA".equals(msg.getType()) && !"END".equals(msg.getType())) {
+                log.debug("接收中，忽略非DATA/END消息 | type: {} | state: {}", msg.getType(), state);
+                return;
+            }
         }
 
         switch (msg.getType()) {
@@ -513,53 +517,32 @@ public class CloudReceiver {
     }
 
     /**
-     * 使用操作系统的 cat 命令合并分片文件。
+     * 使用纯 Java 合并分片文件（不依赖操作系统 cat 命令）。
+     * 采用流式读写，逐个分片顺序追加，避免大文件时内存溢出。
      */
     private boolean mergeChunks() {
-        System.out.println("[接收] 正在使用 cat 命令合并 " + totalChunks + " 个分片文件...");
+        System.out.println("[接收] 正在使用纯 Java 合并 " + totalChunks + " 个分片文件...");
 
-        File[] chunkFiles = chunkDir.listFiles((dir, name) -> name.startsWith("chunk_"));
-        if (chunkFiles == null || chunkFiles.length == 0) {
+        File[] chunkFileArray = chunkDir.listFiles((dir, name) -> name.startsWith("chunk_"));
+        if (chunkFileArray == null || chunkFileArray.length == 0) {
             System.err.println("[错误] 未找到分片文件");
             return false;
         }
 
-        java.util.Arrays.sort(chunkFiles, java.util.Comparator.comparing(File::getName));
+        java.util.Arrays.sort(chunkFileArray, java.util.Comparator.comparing(File::getName));
+        java.util.List<File> chunkList = java.util.Arrays.asList(chunkFileArray);
 
-        try {
-            ProcessBuilder pb = new ProcessBuilder();
-            pb.directory(chunkDir);
+        boolean merged = FileSplitCatUtil.cat(chunkList, outputFile);
 
-            StringBuilder catCmd = new StringBuilder("cat");
-            for (File cf : chunkFiles) {
-                catCmd.append(" ").append(cf.getName());
-            }
-            catCmd.append(" > ").append(outputFile.getAbsolutePath());
-
-            pb.command("sh", "-c", catCmd.toString());
-            pb.redirectErrorStream(true);
-
-            Process process = pb.start();
-            String output = readProcessOutput(process);
-            int exitCode = process.waitFor();
-
-            if (exitCode != 0) {
-                System.err.println("[错误] cat 命令执行失败，退出码: " + exitCode);
-                if (!output.isEmpty()) {
-                    System.err.println("  输出: " + output);
-                }
-                return false;
-            }
-
-            System.out.println("[接收] cat 合并完成，输出文件: " + outputFile.getAbsolutePath() +
+        if (merged) {
+            System.out.println("[接收] 合并完成，输出文件: " + outputFile.getAbsolutePath() +
                     " (" + formatSize(outputFile.length()) + ")");
-            log.info("cat 合并完成 | 输出: {} | 大小: {}", outputFile.getAbsolutePath(), outputFile.length());
-            return true;
-        } catch (IOException | InterruptedException e) {
-            System.err.println("[错误] 执行 cat 命令失败: " + e.getMessage());
-            log.error("执行 cat 命令失败", e);
-            return false;
+            log.info("合并完成 | 输出: {} | 大小: {}", outputFile.getAbsolutePath(), outputFile.length());
+        } else {
+            log.error("合并文件失败 | 分片目录: {}", chunkDir.getAbsolutePath());
         }
+
+        return merged;
     }
 
     // ========== 续传相关方法 ==========
@@ -635,17 +618,6 @@ public class CloudReceiver {
             }
             dir.delete();
         }
-    }
-
-    private static String readProcessOutput(Process process) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
-            }
-        }
-        return sb.toString();
     }
 
     private static String formatSize(long bytes) {

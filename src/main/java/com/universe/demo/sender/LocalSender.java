@@ -2,14 +2,13 @@ package com.universe.demo.sender;
 
 import com.universe.demo.model.ClipboardMessage;
 import com.universe.demo.util.ClipboardUtils;
+import com.universe.demo.util.FileSplitCatUtil;
 import com.google.gson.Gson;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -17,7 +16,7 @@ import java.util.stream.Collectors;
 /**
  * 文件分片发送端 (LocalSender) - 命令行版本（支持续传）
  * <p>
- * 使用操作系统 split 命令将大文件分割为小片，然后逐片通过剪贴板文本通道发送。
+ * 使用纯 Java 将大文件分割为小片，然后逐片通过剪贴板文本通道发送。
  * 支持续传：发送中断后重启，可从上次进度继续发送。
  * 临时目录命名基于源文件路径哈希，便于重启时查找历史会话。
  */
@@ -201,7 +200,8 @@ public class LocalSender {
     }
 
     /**
-     * 使用操作系统的 split 命令分割文件。
+     * 使用纯 Java 实现分割文件（不依赖操作系统 split 命令）。
+     * 采用流式读写，避免大文件时内存溢出。
      */
     private boolean splitFile(File sendDir) {
         this.chunkDir = sendDir;
@@ -212,49 +212,17 @@ public class LocalSender {
             }
         }
 
-        String prefix = new File(chunkDir, "chunk_").getAbsolutePath();
-        String sizeArg = chunkSizeKb + "k";
-
-        System.out.println("[发送] 正在使用 split 命令分割文件...");
+        System.out.println("[发送] 正在使用纯 Java 分片...");
         System.out.println("  原始文件 : " + sourceFile.getAbsolutePath());
         System.out.println("  分片大小 : " + chunkSizeKb + " KB");
         System.out.println("  分片目录 : " + chunkDir.getAbsolutePath());
 
-        try {
-            ProcessBuilder pb = new ProcessBuilder("split", "-b", sizeArg, sourceFile.getAbsolutePath(), prefix);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-
-            String output = readProcessOutput(process);
-            int exitCode = process.waitFor();
-
-            if (exitCode != 0) {
-                System.err.println("[错误] split 命令执行失败，退出码: " + exitCode);
-                if (!output.isEmpty()) {
-                    System.err.println("  输出: " + output);
-                }
-                cleanupDir(sendDir);
-                return false;
-            }
-        } catch (IOException | InterruptedException e) {
-            System.err.println("[错误] 执行 split 命令失败: " + e.getMessage());
-            log.error("执行 split 命令失败", e);
+        chunkFiles = FileSplitCatUtil.split(sourceFile, chunkDir, "chunk_", chunkSizeKb);
+        if (chunkFiles == null) {
+            System.err.println("[错误] 文件分片失败");
             cleanupDir(sendDir);
             return false;
         }
-
-        // 收集并排序分片文件
-        File[] files = chunkDir.listFiles((dir, name) -> name.startsWith("chunk_"));
-        if (files == null || files.length == 0) {
-            System.err.println("[错误] split 后未找到分片文件");
-            cleanupDir(sendDir);
-            return false;
-        }
-
-        chunkFiles = Arrays.stream(files)
-                .filter(File::isFile)
-                .sorted(Comparator.comparing(File::getName))
-                .collect(Collectors.toList());
 
         totalChunks = chunkFiles.size();
         System.out.println("[发送] 文件分割完成，共 " + totalChunks + " 个分片");
@@ -513,17 +481,6 @@ public class LocalSender {
     }
 
     // ========== 工具方法 ==========
-
-    private static String readProcessOutput(Process process) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
-            }
-        }
-        return sb.toString();
-    }
 
     private static String formatSize(long bytes) {
         if (bytes < 1024) return bytes + " B";
