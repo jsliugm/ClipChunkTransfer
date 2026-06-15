@@ -307,7 +307,8 @@ public class LocalSender {
 
     private boolean sendAllChunks() {
         while (currentSeq <= totalChunks) {
-            System.out.print("\n>>> 按回车发送第 " + currentSeq + "/" + totalChunks + " 片 (输入 q 退出): ");
+            System.out.print("\n>>> 按回车发送第 " + currentSeq + "/" + totalChunks +
+                    " 片 (输入 q 退出, 输入序号跳转发送指定分片): ");
             String input = scanner.nextLine().trim();
 
             if ("q".equalsIgnoreCase(input) || "quit".equalsIgnoreCase(input)) {
@@ -315,6 +316,21 @@ public class LocalSender {
                 log.info("用户取消传输，已发送 {} / {} 片", currentSeq - 1, totalChunks);
                 ClipboardUtils.clear();
                 return false;
+            }
+
+            // 检查是否输入了跳转序号
+            if (!input.isEmpty()) {
+                try {
+                    int targetSeq = Integer.parseInt(input);
+                    if (targetSeq < 1 || targetSeq > totalChunks) {
+                        System.err.println("[错误] 序号范围应为 1-" + totalChunks);
+                        continue;
+                    }
+                    currentSeq = targetSeq;
+                    System.out.println("[跳转] 将发送第 " + currentSeq + "/" + totalChunks + " 片");
+                } catch (NumberFormatException e) {
+                    // 非数字输入忽略，当作回车处理
+                }
             }
 
             if (!sendOneChunk()) {

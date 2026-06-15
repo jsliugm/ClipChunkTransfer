@@ -246,6 +246,15 @@ public class CloudReceiver {
 
         if (msg == null || msg.getType() == null) return;
 
+        // 正在接收中时，只处理当前会话的 DATA 消息，忽略其他 START/END/无关消息
+        if (state == State.RECEIVING || state == State.READY) {
+            if (!"DATA".equals(msg.getType())) {
+                log.debug("接收中，忽略非DATA消息 | type: {} | state: {}", msg.getType(), state);
+                return;
+            }
+            // DATA 消息由 handleData 内部校验 TransferID
+        }
+
         switch (msg.getType()) {
             case "START":
                 handleStart(msg);
