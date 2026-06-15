@@ -9,6 +9,7 @@ import java.io.*;
 import java.util.Properties;
 import java.util.Scanner;
 import javax.swing.JFileChooser;
+import javax.swing.JFrame;
 import javax.swing.UIManager;
 
 /**
@@ -204,7 +205,15 @@ public class Main {
             }
         }
 
-        int result = chooser.showOpenDialog(null);
+        // 创建一个隐藏的置顶窗口作为父窗口，确保文件选择对话框始终在最顶部显示
+        JFrame parentFrame = new JFrame();
+        parentFrame.setAlwaysOnTop(true);
+        parentFrame.setVisible(true);
+        parentFrame.setLocation(-10000, -10000);
+
+        int result = chooser.showOpenDialog(parentFrame);
+        parentFrame.dispose();
+
         if (result == JFileChooser.APPROVE_OPTION) {
             return chooser.getSelectedFile().getAbsolutePath();
         }
