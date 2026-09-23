@@ -1,8 +1,7 @@
-.gradle
 .idea
-build
 out
-gradlew
-gradlew.bat
+target
 rec
 conf
+*.iml
+.DS_Store
